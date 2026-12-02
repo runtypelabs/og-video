@@ -152,3 +152,25 @@ test('extreme but valid params finish, and malformed lists are a ParamError', as
   const b = await parseParams(terminal, { title: 'a', prompt: 'b|c' })
   assert.notEqual(terminal.prefix.key(a), terminal.prefix.key(b))
 })
+
+test('cells: repeated dither runs free their wasm allocations instead of growing linear memory', async () => {
+  const fresh = await createNodeEngine()
+  const params = await parseParams(builtins.dither, {})
+  // Warm up allocator/buffers with a few runs.
+  for (let i = 0; i < 4; i++) await fresh.poster(builtins.dither, params)
+  const memBytes = () => fresh.exclusive(({ compositor }) => compositor.x.memory.buffer.byteLength)
+  const before = await memBytes()
+  for (let i = 0; i < 40; i++) await fresh.poster(builtins.dither, params)
+  const after = await memBytes()
+  assert.equal(after, before, `wasm linear memory grew from ${before} to ${after} bytes across 40 dither runs`)
+})
+
+test('tail capturePoster produces the exact same PNG as engine.poster', async () => {
+  const params = await parseParams(builtins.titleCard, {})
+  const prefix = await engine.prefix(builtins.titleCard, params)
+  const parts = [prefix.bytes]
+  const r = await engine.tail(builtins.titleCard, params, prefix, { write: (b) => parts.push(b), capturePoster: true })
+  assert.ok(r.poster instanceof Uint8Array)
+  const direct = await engine.poster(builtins.titleCard, params)
+  assert.deepEqual(Buffer.from(r.poster), Buffer.from(direct))
+})

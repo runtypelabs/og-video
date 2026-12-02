@@ -12,12 +12,16 @@ export interface Prefix {
 export interface ImageOptions {
   /** Fetches an image URL (default: global fetch with a timeout; on Workers, cached for a day). */
   fetch?(url: string): Promise<Response | Uint8Array | ArrayBuffer>
-  /** Hosts to allow; return false to refuse a URL. Default: any http(s). */
+  /** Hosts to allow; return false to refuse a URL (re-checked on every redirect hop). Default: any http(s). */
   allow?(url: URL): boolean
   /** Largest image accepted, in bytes. Default 5 MB. */
   maxBytes?: number
+  /** Largest combined image payload per render, in bytes. Default 16 MB. */
+  maxTotalBytes?: number
   /** Most images per render; more count as missing. Default 24. */
   maxImages?: number
+  /** Most HTTP redirect hops followed per image. Default 3. */
+  maxRedirects?: number
   /** Fetch timeout in ms. Default 8000. */
   timeout?: number
   /** Per-isolate cache budgets (encoded bytes, and decoded sprites), each. Default 16 MB. */
@@ -41,7 +45,7 @@ export interface Engine {
   /** Fetches the images a render needs (p.image params and scenario.images()). */
   assets(scenario: Scenario, params: any): Promise<Assets>
   prefix(scenario: Scenario, params: any, opts?: { assets?: Assets }): Promise<Prefix>
-  tail(scenario: Scenario, params: any, prefix: Prefix, opts: { write(bytes: Uint8Array): void; frameStep?: () => number; yieldToNetwork?: () => Promise<void>; assets?: Assets }): Promise<{ encoded: number; skipped: number }>
+  tail(scenario: Scenario, params: any, prefix: Prefix, opts: { write(bytes: Uint8Array): void; frameStep?: () => number; yieldToNetwork?: () => Promise<void>; assets?: Assets; capturePoster?: boolean }): Promise<{ encoded: number; skipped: number; poster?: Uint8Array | null }>
   file(scenario: Scenario, params: any, prefix?: Prefix, opts?: { assets?: Assets }): Promise<Uint8Array>
   poster(scenario: Scenario, params: any, frame?: number, opts?: { assets?: Assets }): Promise<Uint8Array>
   frames(scenario: Scenario, params: any, onFrame: (i: number, rgba: Uint8Array) => void | Promise<void>, opts?: { from?: number; to?: number; assets?: Assets }): Promise<number>
@@ -60,3 +64,5 @@ export function concat(parts: Uint8Array[]): Uint8Array
 export const ENGINE_VERSION: string
 /** Output pixels per scene pixel unless an engine says otherwise: 0.8, so 1200x630 scenes render at 960x504. */
 export const DEFAULT_SCALE: number
+/** True when `url` is a public HTTPS URL (rejects non-https, loopback, private, link-local, internal hosts). */
+export function isPublicUrl(url: URL): boolean

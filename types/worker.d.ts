@@ -51,7 +51,7 @@ export interface HandlerOptions {
   rateLimit?: string
   /** Use the Cache API in front of R2. Default true. */
   edgeCache?: boolean
-  /** Cache-Control for cached responses. Default 'public, max-age=3600'. */
+  /** Cache-Control for cached responses. Default: immutable for content-addressed media, short TTL for named routes. */
   cacheControl?: string
   /** Prefixes kept in isolate memory. Default 32. */
   prefixMemory?: number
@@ -83,3 +83,5 @@ export function kvStore(bindings: { kv?: string; r2?: string }): StateStore
 export function isName(id: string): boolean
 export function ogTags(o: { page: string; video: string; image: string; width: number; height: number; title?: string; description?: string; siteName?: string }): string
 export function sharePage(o: { page: string; video: string; image: string; width: number; height: number; title?: string; description?: string; siteName?: string; footer?: string }): string
+/** True when `url` is a public HTTPS URL (rejects non-https, loopback, private, link-local, internal hosts). */
+export function isPublicUrl(url: URL): boolean

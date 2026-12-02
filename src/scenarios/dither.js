@@ -259,6 +259,11 @@ function setup(ctx, q) {
   const span = (t, [a, b]) => clamp01((t - a) / (b - a))
   const cubicOut = (t) => 1 - (1 - t) ** 3
   const q3 = (v) => Math.round(v * 1000) / 1000
+  // aurora() fades to 0 by v = 0.64 (r / rows <= 0.36); sprites strictly above that never overlap it
+  // and can be baked into the cached base layer once settled so their macroblocks are skipped.
+  const auroraTopY = Math.floor(rows * 0.36) * grid.step
+  const titleAboveAurora = Boolean(title && title.y + title.h <= auroraTopY)
+  const kickerAboveAurora = Boolean(kicker && kicker.y + kicker.h <= auroraTopY)
 
   return {
     state(i) {
@@ -272,16 +277,22 @@ function setup(ctx, q) {
       }
     },
     draw(g, s) {
-      g.clear(bg)
+      const titleInLayer = titleAboveAurora && s.solid === 1
+      const kickerInLayer = kickerAboveAurora && s.meta === 1
+      g.layer([titleInLayer, kickerInLayer], (g) => {
+        g.clear(bg)
+        if (titleInLayer) g.draw(title)
+        if (kickerInLayer) g.draw(kicker)
+      })
       if (s.rise > 0) {
         paintField(s.t, s.rise)
         g.cells(grid)
       }
       if (s.solid < 1) g.dots(titleDots, { progress: s.titleDots, opacity: 1 - s.solid })
-      if (s.solid > 0) g.draw(title, { opacity: s.solid })
+      if (s.solid > 0 && !titleInLayer) g.draw(title, { opacity: s.solid })
       if (s.meta > 0) {
         const y = Math.round((1 - s.meta) * 10)
-        if (kicker) g.draw(kicker, { opacity: s.meta, transform: [1, 0, 0, 1, 0, y] })
+        if (kicker && !kickerInLayer) g.draw(kicker, { opacity: s.meta, transform: [1, 0, 0, 1, 0, y] })
         if (brand) g.draw(brand, { opacity: s.meta })
       }
     },

@@ -65,3 +65,14 @@ test('p.image: http(s) URLs and base64 data:image URIs only; imageUrls finds the
   await assert.rejects(validate(s, { hero: 'data:text/html;base64,PGI+' }), ParamError)
   await assert.rejects(validate(s, { hero: `https://example.com/${'x'.repeat(2048)}` }), /at most 2048/)
 })
+
+test('unpack caps decompressed size while streaming (decompression bomb)', async () => {
+  // 2 MB of zeros compresses to ~2 KB of deflate-raw, well under the 16 KB `s` string cap.
+  const bomb = new Uint8Array(2 * 1024 * 1024)
+  const compressed = new Uint8Array(await new Response(new Blob([bomb]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < compressed.length; i++) bin += String.fromCharCode(compressed[i])
+  const s = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  assert.ok(s.length < 16 * 1024, `expected compact payload, got ${s.length}`)
+  await assert.rejects(unpack(s, 64 * 1024), /s is too large/)
+})

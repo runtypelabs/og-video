@@ -556,7 +556,7 @@ fn blur(px: &mut [u8], w: usize, h: usize, sigma: f32, b: &mut BlurBufs) {
 struct BlurBufs {
     a: Vec<u16>,
     t: Vec<u16>,
-    acc: Vec<u32>,
+    acc: Vec<u16>,
     sum: Vec<u32>,
     lo: Vec<u32>,
     row: Vec<u32>,
@@ -595,13 +595,14 @@ fn box_h16(a: &mut Vec<u16>, t: &mut Vec<u16>, w: usize, h: usize, size: usize, 
 
 /// One vertical box pass: a running window down every column at once, row by row, eight
 /// channels per step (window sums stay under 2^16: values are at most 4080 and windows short).
-fn box_v16(a: &mut Vec<u16>, t: &mut Vec<u16>, _acc: &mut Vec<u32>, w: usize, h: usize, size: usize, off: usize) {
+fn box_v16(a: &mut Vec<u16>, t: &mut Vec<u16>, acc: &mut Vec<u16>, w: usize, h: usize, size: usize, off: usize) {
     if size == 1 { return; }
     let m = recip(size) as u16;
     let n = w * 4;
     t.clear();
     t.resize(a.len(), 0);
-    let mut acc = vec![0u16; n + 8];
+    acc.clear();
+    acc.resize(n + 8, 0);
     let rows = |a: &[u16], r: usize| a.as_ptr().wrapping_add(r * n);
     unsafe {
         let mv = u16x8_splat(m);
@@ -616,10 +617,10 @@ fn box_v16(a: &mut Vec<u16>, t: &mut Vec<u16>, _acc: &mut Vec<u32>, w: usize, h:
             }
             for j in i..n { acc[j] = if add { acc[j].wrapping_add(*src.add(j)) } else { acc[j].wrapping_sub(*src.add(j)) }; }
         };
-        for r in 0..(size - off - 1).min(h) { step(&mut acc, rows(a, r), true); }
+        for r in 0..(size - off - 1).min(h) { step(acc, rows(a, r), true); }
         for y in 0..h {
             let add = y + size - off - 1;
-            if add < h { step(&mut acc, rows(a, add), true); }
+            if add < h { step(acc, rows(a, add), true); }
             let o = t.as_mut_ptr().add(y * n);
             let mut i = 0;
             while i + 8 <= n {
@@ -630,7 +631,7 @@ fn box_v16(a: &mut Vec<u16>, t: &mut Vec<u16>, _acc: &mut Vec<u32>, w: usize, h:
                 i += 8;
             }
             for j in i..n { *o.add(j) = ((acc[j] as u32 * m as u32 + 32768) >> 16) as u16; }
-            if y >= off { step(&mut acc, rows(a, y - off), false); }
+            if y >= off { step(acc, rows(a, y - off), false); }
         }
     }
     std::mem::swap(a, t);

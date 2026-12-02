@@ -177,6 +177,14 @@ export function createRun(compositor, text, video, setup, assets = {}, scale = 1
   if (x.init(W, H) !== 0) throw new Error(`unsupported frame size ${W}x${H}: the width must be a multiple of 16 and the height even`)
   x.reset()
   const missing = new Set()
+  const allocs = []
+  let disposed = false
+  const freeAllocs = () => {
+    if (disposed) return
+    disposed = true
+    for (const [ptr, len] of allocs) x.dealloc(ptr, len)
+    allocs.length = 0
+  }
   // Scene coordinates -> output pixels. A transform t maps scene to scene, so the compositor gets
   // S t S^-1: the same linear part, the translation scaled.
   const sc = (v) => v * k
@@ -421,10 +429,11 @@ export function createRun(compositor, text, video, setup, assets = {}, scale = 1
     const x0 = Math.round(bx * k), y0 = Math.round(by * k)
     const cols = Math.floor((w * k) / step), rows = Math.floor((h * k) / step)
     const pal = Uint32Array.from(palette, rgb)
-    // Kept for the run: written into before every draw, never freed.
-    const buf = x.alloc(cols * rows), palPtr = x.alloc(pal.byteLength)
+    const bufLen = cols * rows
+    const buf = x.alloc(bufLen), palPtr = x.alloc(pal.byteLength)
+    allocs.push([buf, bufLen], [palPtr, pal.byteLength])
     new Uint32Array(x.memory.buffer, palPtr, pal.length).set(pal)
-    return { cols, rows, step: step / k, index: new Uint8Array(cols * rows), draw: [buf, cols, rows, x0, y0, step, dot, palPtr, pal.length] }
+    return { cols, rows, step: step / k, index: new Uint8Array(bufLen), draw: [buf, cols, rows, x0, y0, step, dot, palPtr, pal.length] }
   }
 
   /**
@@ -569,7 +578,13 @@ export function createRun(compositor, text, video, setup, assets = {}, scale = 1
   }
 
   const ctx = { width: video.width, height: video.height, fps, frames: video.frames, text, path, sprite, bitmap, grid, clip, shadow, image, dots, cells, mask: (cmds, o) => sprite([{ cmds, color: 0xffffff, evenodd: o?.evenodd }], o) }
-  const scene = setup(ctx)
+  let scene
+  try {
+    scene = setup(ctx)
+  } catch (error) {
+    freeAllocs()
+    throw error
+  }
   const frames = video.frames
   let lastKey = null
 
@@ -613,7 +628,13 @@ export function createRun(compositor, text, video, setup, assets = {}, scale = 1
     },
     /** Image params that could not be fetched or decoded: such a render must not be cached. */
     missing,
-    dispose: () => scene.dispose?.(),
+    dispose() {
+      try {
+        scene.dispose?.()
+      } finally {
+        freeAllocs()
+      }
+    },
   }
 }
 
