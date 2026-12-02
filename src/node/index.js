@@ -26,3 +26,4 @@ export async function createNodeEngine(options = {}) {
 export const parseParams = (scenario, raw = {}) => validate(scenario.params, raw)
 
 export { createEngine, ENGINE_VERSION, DEFAULT_SCALE, concat } from '../engine/engine.js'
+export { isPublicUrl } from '../engine/images.js'

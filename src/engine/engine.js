@@ -139,9 +139,28 @@ export function createEngine({ modules, fonts: builtins, tailsAtFullRate = 3, im
     /**
      * Encodes the live tail after `prefix`, passing each fragment to `write`. Pass `frameStep`
      * to degrade under load; without it every frame is rendered (deterministic bytes).
+     * With `capturePoster`, captures the scenario's poster frame (when it falls in the tail) and
+     * returns it PNG-encoded as `poster` (encoded after releasing the compositor).
      */
-    tail: (scenario, params, prefix, { write, frameStep: step, yieldToNetwork, assets: a }) =>
-      withRun(scenario, params, (r, encoder) => streamTail(encoder, r, prefix, { write, frameStep: step, yieldToNetwork }), a),
+    async tail(scenario, params, prefix, { write, frameStep: step, yieldToNetwork, assets: a, capturePoster = false }) {
+      const target = capturePoster ? (scenario.poster === 'last' ? scenario.video.frames - 1 : scenario.poster) : -1
+      let captured = null
+      const res = await withRun(
+        scenario,
+        params,
+        (r, encoder) =>
+          streamTail(encoder, r, prefix, {
+            write,
+            frameStep: step,
+            yieldToNetwork,
+            captureFrame: target >= prefix.frames ? target : undefined,
+            onCapture: target >= prefix.frames ? (rgba, width, height) => { captured = { rgba, width, height } } : undefined,
+          }),
+        a,
+      )
+      const poster = captured ? await encodePng(captured.rgba, captured.width, captured.height) : null
+      return capturePoster ? { ...res, poster } : res
+    },
     /** The whole MP4 (prefix + tail, every frame), as one buffer. */
     async file(scenario, params, prefix, { assets: a } = {}) {
       a ??= await assets(scenario, params)

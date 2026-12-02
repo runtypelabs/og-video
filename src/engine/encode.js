@@ -18,7 +18,7 @@ export const x264Params = (qp = 20) =>
  * identical to the previous one are skipped, so samples have variable durations. The first
  * encoded frame is an IDR; no other is forced.
  */
-export async function encodeFrames(encoder, run, { from = 0, to, onOpen, onSample, yieldToNetwork, frameStep = () => 1 }) {
+export async function encodeFrames(encoder, run, { from = 0, to, onOpen, onSample, yieldToNetwork, frameStep = () => 1, captureFrame, onCapture }) {
   const end = to ?? run.frames
   encoder.open(run.width, run.height, run.fps, x264Params(run.qp))
   const avcC = encoder.avcC()
@@ -43,7 +43,9 @@ export async function encodeFrames(encoder, run, { from = 0, to, onOpen, onSampl
       // The last frame is always encoded, even unchanged (it is then all skip blocks): players
       // that read the duration from the last sample's start would otherwise cut a final hold.
       const must = first || i === end - 1
-      if (!run.frame(i) && !must) continue
+      const drawn = run.frame(i)
+      if (onCapture && i === captureFrame) onCapture(run.rgba().slice(), run.width, run.height)
+      if (!drawn && !must) continue
       const { yuv, mbInfo, changed } = run.i420()
       if (!changed && !must) continue
       push(encoder.encodeYuv(yuv, i, first, first ? undefined : mbInfo))
@@ -164,12 +166,14 @@ const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i
  * Encodes the live tail after `prefix`: frames [prefix.frames, run.frames), one fragment per
  * encoded frame, each passed to `write`.
  */
-export async function streamTail(encoder, run, prefix, { write, yieldToNetwork, frameStep }) {
+export async function streamTail(encoder, run, prefix, { write, yieldToNetwork, frameStep, captureFrame, onCapture }) {
   let seq = prefix.nextSeq
   return encodeFrames(encoder, run, {
     from: prefix.frames,
     yieldToNetwork,
     frameStep,
+    captureFrame,
+    onCapture,
     // The tail is decoded with the prefix's SPS/PPS, so the encoder must produce identical ones.
     onOpen: (avcC) => {
       if (!sameBytes(avcC, prefix.avcC)) throw new Error('live encoder parameters differ from the prefix (rebuild prefixes after changing the encoder)')

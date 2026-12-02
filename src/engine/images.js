@@ -71,10 +71,43 @@ async function readCapped(res, max) {
 }
 
 /**
+ * True when `url` is a public HTTPS URL: rejects non-https schemes, loopback, RFC1918/ULA/link-local
+ * addresses, and internal hostnames. Useful as `images.allow` on public deployments.
+ */
+export function isPublicUrl(url) {
+  if (!(url instanceof URL)) return false
+  if (url.protocol !== 'https:') return false
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false
+  // IPv6 literals: reject loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10), IPv4-mapped.
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::' || host.startsWith('::ffff:')) return false
+    const first = parseInt(host.split(':')[0] || '0', 16)
+    if (Number.isNaN(first)) return false
+    if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return false
+    return true
+  }
+  // Numeric / dotted IPv4 literals (reject single-integer, octal/hex, and private/reserved ranges).
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return false
+  const ipv4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/)
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
+    if (a === 0 || a === 10 || a === 127) return false
+    if (a === 169 && b === 254) return false
+    if (a === 172 && b >= 16 && b <= 31) return false
+    if (a === 192 && b === 168) return false
+    if (a === 100 && b >= 64 && b <= 127) return false
+    if (a >= 224) return false
+    return true
+  }
+  return host.includes('.')
+}
+
+/**
  * @typedef {{
  *   fetch?: (url: string) => Promise<Response | Uint8Array | ArrayBuffer>,
  *   allow?: (url: URL) => boolean,
- *   maxBytes?: number, maxImages?: number, timeout?: number, cacheBytes?: number,
+ *   maxBytes?: number, maxTotalBytes?: number, maxImages?: number, maxRedirects?: number, timeout?: number, cacheBytes?: number,
  * }} ImageLoaderOptions
  */
 
@@ -83,7 +116,9 @@ export function createImageLoader(options = {}) {
   const {
     allow = () => true,
     maxBytes = 5 << 20,
+    maxTotalBytes = 16 << 20,
     maxImages = 24,
+    maxRedirects = 3,
     timeout = 8000,
     cacheBytes = 16 << 20,
   } = options
@@ -92,6 +127,7 @@ export function createImageLoader(options = {}) {
     ((url) =>
       fetch(url, {
         headers: { accept: 'image/webp,image/png,image/jpeg;q=0.9' },
+        redirect: 'manual',
         signal: AbortSignal.timeout(timeout),
         // Workers: keep fetched images in the zone's cache for a day. Ignored elsewhere.
         cf: { cacheTtl: 86400, cacheEverything: true },
@@ -99,6 +135,31 @@ export function createImageLoader(options = {}) {
   const bytes = new Lru(cacheBytes)
   const decoded = new Lru(cacheBytes)
   const inflight = new Map()
+
+  async function fetchFollowing(url) {
+    let current = url
+    for (let hop = 0; ; hop++) {
+      const parsed = new URL(current)
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !allow(parsed))
+        throw new Error('image host not allowed')
+      const res = await fetcher(current)
+      if (res instanceof Uint8Array) return res
+      if (res instanceof ArrayBuffer) return new Uint8Array(res)
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers?.get('location')
+        res.body?.cancel?.().catch(() => {})
+        if (!location) throw new Error(`image fetch failed: ${res.status}`)
+        if (hop >= maxRedirects) throw new Error('too many image redirects')
+        current = new URL(location, parsed).href
+        continue
+      }
+      if (!res.ok) {
+        res.body?.cancel?.().catch(() => {})
+        throw new Error(`image fetch failed: ${res.status}`)
+      }
+      return readCapped(res, maxBytes)
+    }
+  }
 
   async function one(url) {
     const hit = bytes.get(url)
@@ -112,14 +173,7 @@ export function createImageLoader(options = {}) {
     let p = inflight.get(url)
     if (!p) {
       p = (async () => {
-        const res = await fetcher(url)
-        let b
-        if (res instanceof Uint8Array) b = res
-        else if (res instanceof ArrayBuffer) b = new Uint8Array(res)
-        else {
-          if (!res.ok) throw new Error(`image fetch failed: ${res.status}`)
-          b = await readCapped(res, maxBytes)
-        }
+        const b = await fetchFollowing(url)
         if (b.byteLength > maxBytes) throw new Error(`image larger than ${maxBytes} bytes`)
         bytes.set(url, b)
         return b
@@ -133,27 +187,38 @@ export function createImageLoader(options = {}) {
   return {
     decoded,
     /**
-     * Fetches `urls` (deduplicated, at most maxImages; the rest count as missing).
+     * Fetches `urls` (deduplicated, at most maxImages and maxTotalBytes; the rest count as missing).
      * @returns {Promise<{ images: Map<string, Uint8Array | null>, missing: string[] }>}
      */
     async load(urls) {
       const unique = [...new Set(urls.filter(Boolean))]
       const images = new Map()
       const missing = []
+      const fetched = new Map()
       await Promise.all(
         unique.map(async (url, i) => {
           if (i >= maxImages) {
-            images.set(url, null)
+            fetched.set(url, null)
             return
           }
           try {
-            images.set(url, await one(url))
+            fetched.set(url, await one(url))
           } catch {
-            images.set(url, null)
+            fetched.set(url, null)
           }
         }),
       )
-      for (const url of unique) if (!images.get(url)) missing.push(url)
+      let total = 0
+      for (const url of unique) {
+        const b = fetched.get(url)
+        if (b && total + b.byteLength <= maxTotalBytes) {
+          total += b.byteLength
+          images.set(url, b)
+        } else {
+          images.set(url, null)
+          missing.push(url)
+        }
+      }
       return { images, missing }
     },
   }

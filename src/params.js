@@ -28,9 +28,32 @@ const unb64url = (s) => {
   return out
 }
 
-async function through(bytes, stream) {
-  const out = new Response(new Blob([bytes]).stream().pipeThrough(stream))
-  return new Uint8Array(await out.arrayBuffer())
+async function through(bytes, stream, maxBytes = Infinity) {
+  const readable = new Blob([bytes]).stream().pipeThrough(stream)
+  const reader = readable.getReader()
+  const parts = []
+  let n = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      n += value.byteLength
+      if (n > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new Error('s is too large')
+      }
+      parts.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const out = new Uint8Array(n)
+  let o = 0
+  for (const p of parts) {
+    out.set(p, o)
+    o += p.byteLength
+  }
+  return out
 }
 
 /** Params as `s=`: canonical JSON, deflate-raw, base64url. About 3x shorter than encoded JSON. */
@@ -38,11 +61,10 @@ export async function pack(params) {
   return b64url(await through(new TextEncoder().encode(canonical(params)), new CompressionStream('deflate-raw')))
 }
 
-/** Reverses pack(). Bounded, since `s` comes from strangers' URLs. */
+/** Reverses pack(). Bounded during decompression, since `s` comes from strangers' URLs. */
 export async function unpack(s, maxBytes = 64 * 1024) {
   if (s.length > 16 * 1024) throw new Error('s is too long')
-  const bytes = await through(unb64url(s), new DecompressionStream('deflate-raw'))
-  if (bytes.length > maxBytes) throw new Error('s is too large')
+  const bytes = await through(unb64url(s), new DecompressionStream('deflate-raw'), maxBytes)
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
